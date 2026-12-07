@@ -63,6 +63,7 @@ pub fn generate_csv_results(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     use kernel::model::rule::{RuleCategory, RuleSeverity};
     use kernel::model::violation::Violation;
@@ -94,9 +95,9 @@ mod tests {
                 errors: vec![],
                 execution_error: None,
                 output: None,
-                execution_time_ms: 10,
-                query_node_time_ms: 0,
-                parsing_time_ms: 0,
+                execution_time: Duration::from_millis(10),
+                query_node_time: Duration::ZERO,
+                parsing_time: Duration::ZERO,
             }],
             &vec![],
         );

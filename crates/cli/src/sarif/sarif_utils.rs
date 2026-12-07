@@ -1131,6 +1131,7 @@ mod tests {
     use secrets::model::secret_result::{SecretResultMatch, ValidationErrorType};
     use secrets::model::secret_rule::RulePriority;
     use serde_json::{from_str, Value};
+    use std::time::Duration;
     use valico::json_schema;
 
     /// Validate JSON data against the SARIF schema
@@ -1302,9 +1303,9 @@ mod tests {
                 .unwrap()])
             .output(None)
             .errors(vec![])
-            .execution_time_ms(42)
-            .parsing_time_ms(0)
-            .query_node_time_ms(0)
+            .execution_time(Duration::from_millis(42))
+            .parsing_time(Duration::ZERO)
+            .query_node_time(Duration::ZERO)
             .execution_error(None)
             .build()
             .expect("building violation");
@@ -1315,9 +1316,9 @@ mod tests {
             errors: vec![],
             execution_error: None,
             output: None,
-            execution_time_ms: 0,
-            parsing_time_ms: 0,
-            query_node_time_ms: 0,
+            execution_time: Duration::ZERO,
+            parsing_time: Duration::ZERO,
+            query_node_time: Duration::ZERO,
         };
 
         let sarif_report = generate_sarif_report(
@@ -1532,9 +1533,9 @@ mod tests {
                 .unwrap()])
             .output(None)
             .errors(vec![])
-            .execution_time_ms(0)
-            .parsing_time_ms(0)
-            .query_node_time_ms(0)
+            .execution_time(Duration::ZERO)
+            .parsing_time(Duration::ZERO)
+            .query_node_time(Duration::ZERO)
             .execution_error(None)
             .build()
             .unwrap()
@@ -2019,9 +2020,9 @@ mod tests {
                 .unwrap()])
             .output(None)
             .errors(vec![])
-            .execution_time_ms(42)
-            .parsing_time_ms(0)
-            .query_node_time_ms(0)
+            .execution_time(Duration::from_millis(42))
+            .parsing_time(Duration::ZERO)
+            .query_node_time(Duration::ZERO)
             .execution_error(None)
             .build()
             .expect("building violation");
@@ -2637,10 +2638,10 @@ mod tests {
                 .unwrap()])
             .output(None)
             .errors(vec![])
-            .execution_time_ms(42)
+            .execution_time(Duration::from_millis(42))
             .execution_error(None)
-            .parsing_time_ms(0)
-            .query_node_time_ms(0)
+            .parsing_time(Duration::ZERO)
+            .query_node_time(Duration::ZERO)
             .build()
             .expect("building violation");
 
@@ -2700,9 +2701,9 @@ mod tests {
                     errors: vec![],
                     execution_error: None,
                     output: None,
-                    execution_time_ms: 0,
-                    parsing_time_ms: 0,
-                    query_node_time_ms: 0,
+                    execution_time: Duration::ZERO,
+                    parsing_time: Duration::ZERO,
+                    query_node_time: Duration::ZERO,
                 };
                 SarifRuleResult::try_from(rr).unwrap()
             })
@@ -2797,9 +2798,9 @@ mod tests {
                     errors: vec![],
                     execution_error: None,
                     output: None,
-                    execution_time_ms: 0,
-                    parsing_time_ms: 0,
-                    query_node_time_ms: 0,
+                    execution_time: Duration::ZERO,
+                    parsing_time: Duration::ZERO,
+                    query_node_time: Duration::ZERO,
                 }
                 .try_into()
                 .unwrap();

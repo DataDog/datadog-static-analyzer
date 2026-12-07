@@ -7,7 +7,7 @@ use kernel::model::violation::Violation;
 use secrets::model::secret_result::SecretResult;
 use secrets::model::secret_rule::RulePriority;
 use std::collections::HashSet;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use std::{fs::File, io::BufReader};
 
 pub fn get_rulesets_from_file(file_path: &str) -> Result<Vec<RuleSet>> {
@@ -64,9 +64,9 @@ pub fn convert_secret_result_to_rule_result(secret_result: &SecretResult) -> Rul
         filename: secret_result.filename.clone(),
         errors: vec![],
         execution_error: None,
-        execution_time_ms: 0,
-        parsing_time_ms: 0,
-        query_node_time_ms: 0,
+        execution_time: Duration::ZERO,
+        parsing_time: Duration::ZERO,
+        query_node_time: Duration::ZERO,
         output: None,
         violations: secret_result
             .matches
@@ -186,9 +186,9 @@ mod tests {
             errors: vec![],
             execution_error: None,
             output: None,
-            execution_time_ms: 0,
-            parsing_time_ms: 0,
-            query_node_time_ms: 0,
+            execution_time: Duration::ZERO,
+            parsing_time: Duration::ZERO,
+            query_node_time: Duration::ZERO,
         };
 
         let rule_results = [rr];
@@ -240,9 +240,9 @@ mod tests {
             errors: vec![],
             execution_error: None,
             output: None,
-            execution_time_ms: 0,
-            parsing_time_ms: 0,
-            query_node_time_ms: 0,
+            execution_time: Duration::ZERO,
+            parsing_time: Duration::ZERO,
+            query_node_time: Duration::ZERO,
         };
 
         let rule_results = [rr];
