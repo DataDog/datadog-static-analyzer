@@ -162,17 +162,7 @@ pub fn static_analysis(
                             // We'll drop all `RuleResult` that don't contain violations
                             let should_retain = !r.violations.is_empty();
 
-                            // Register the timings:
-                            // (The `RuleResult` vector for `errors` contains exactly 0 or 1 elements)
-                            if let Some(err) = r.errors.first() {
-                                if err == ERROR_RULE_TIMEOUT {
-                                    stats.mark_timeout(&r.filename, &r.rule_name);
-                                } else {
-                                    stats.mark_error(&r.filename, &r.rule_name);
-                                }
-                            }
-                            stats.execution(&r.rule_name, r.execution_time);
-                            stats.query(&r.rule_name, r.query_node_time);
+                            stats.record_rule_result(r);
                             // For stats: re-use the RuleResult's allocation if it's going to be dropped anyway.
                             let filename = if should_retain {
                                 r.filename.clone()
@@ -478,6 +468,21 @@ impl AnalysisStatistics {
         }
     }
 
+    /// Registers the errors and the execution and query timings of a rule's execution on a file.
+    /// (The parse time is per file rather than per rule, and is registered with [`Self::parse`]).
+    pub fn record_rule_result(&mut self, result: &RuleResult) {
+        // (The `RuleResult` vector for `errors` contains exactly 0 or 1 elements)
+        if let Some(err) = result.errors.first() {
+            if err == ERROR_RULE_TIMEOUT {
+                self.mark_timeout(&result.filename, &result.rule_name);
+            } else {
+                self.mark_error(&result.filename, &result.rule_name);
+            }
+        }
+        self.execution(&result.rule_name, result.execution_time);
+        self.query(&result.rule_name, result.query_node_time);
+    }
+
     /// Adds the execution time for the given `rule_name` to its aggregate.
     pub fn execution(&mut self, rule_name: &str, elapsed: Duration) {
         Self::increment_aggregate(rule_name, elapsed, &mut self.agg_execution_time);
@@ -586,6 +591,8 @@ mod tests {
     use std::collections::{BTreeSet, HashMap};
     use std::time::Duration;
 
+    use kernel::model::rule::{RuleResult, RuleResultBuilder};
+
     use crate::{Aggregate, AnalysisStatistics, FileName, STATS_MAX_PARSE_TIMES};
 
     /// Tests that the combining of `AnalysisStatistics` is logically correct
@@ -649,6 +656,54 @@ mod tests {
         let mut test1 = stats1.clone();
         test1 += stats2;
         assert_eq!(test1, expected);
+    }
+
+    /// Tests that sub-millisecond rule timings are not truncated when they are aggregated,
+    /// both within a worker's statistics and when combining statistics from several workers.
+    #[test]
+    fn statistics_aggregate_sub_millisecond_timings() {
+        fn result(filename: &str) -> RuleResult {
+            RuleResultBuilder::default()
+                .rule_name("rs/rule1".to_string())
+                .filename(filename.to_string())
+                .violations(vec![])
+                .errors(vec![])
+                .execution_error(None)
+                .output(None)
+                .execution_time(Duration::from_micros(600))
+                .parsing_time(Duration::ZERO)
+                .query_node_time(Duration::from_micros(300))
+                .build()
+                .unwrap()
+        }
+        let expected = |sample_count: usize, factor: u32| {
+            (
+                Aggregate {
+                    sample_count,
+                    time: Duration::from_micros(600) * factor,
+                },
+                Aggregate {
+                    sample_count,
+                    time: Duration::from_micros(300) * factor,
+                },
+            )
+        };
+        let totals = |stats: &AnalysisStatistics| {
+            (
+                stats.agg_execution_time["rs/rule1"],
+                stats.agg_query_time["rs/rule1"],
+            )
+        };
+
+        let mut worker1 = AnalysisStatistics::new();
+        worker1.record_rule_result(&result("file1.js"));
+        worker1.record_rule_result(&result("file2.js"));
+        assert_eq!(totals(&worker1), expected(2, 2));
+
+        let mut worker2 = AnalysisStatistics::new();
+        worker2.record_rule_result(&result("file3.js"));
+        worker1 += worker2;
+        assert_eq!(totals(&worker1), expected(3, 3));
     }
 
     /// Tests that the `file_parse_time` heap respects the configured max limit.
