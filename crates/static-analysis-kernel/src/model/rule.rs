@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use sha2::Digest;
 use std::fmt;
 use std::path::Path;
+use std::time::Duration;
 
 /// In the RuleCategory, we keep unknown. Old rules keep putting
 /// whatever they want as category. As a matter of fact, old rules that
@@ -326,9 +327,21 @@ pub struct RuleResult {
     pub errors: Vec<String>,
     pub execution_error: Option<String>,
     pub output: Option<String>,
-    pub execution_time_ms: u128,
-    pub parsing_time_ms: u128,
-    pub query_node_time_ms: u128,
+    // Timings are kept at full precision so that aggregating them over many files doesn't
+    // truncate sub-millisecond executions to zero. They are serialized as whole milliseconds.
+    #[serde(rename = "execution_time_ms", serialize_with = "serialize_as_millis")]
+    pub execution_time: Duration,
+    #[serde(rename = "parsing_time_ms", serialize_with = "serialize_as_millis")]
+    pub parsing_time: Duration,
+    #[serde(rename = "query_node_time_ms", serialize_with = "serialize_as_millis")]
+    pub query_node_time: Duration,
+}
+
+fn serialize_as_millis<S: serde::Serializer>(
+    d: &Duration,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_u128(d.as_millis())
 }
 
 impl RuleResultBuilder {
@@ -515,6 +528,29 @@ mod tests {
         assert!(fixed_ruled.cwe.is_some());
     }
 
+    /// Timings keep sub-millisecond precision, but are serialized as whole milliseconds under their legacy keys.
+    #[test]
+    fn rule_result_serializes_timings_as_millis() {
+        let rule_result = RuleResultBuilder::default()
+            .rule_name("default".to_string())
+            .filename("file.ts".to_string())
+            .violations(vec![])
+            .errors(vec![])
+            .execution_error(None)
+            .output(None)
+            .execution_time(Duration::from_micros(2_700))
+            .parsing_time(Duration::from_micros(400))
+            .query_node_time(Duration::from_millis(5))
+            .build()
+            .unwrap();
+
+        let json = serde_json::to_value(&rule_result).unwrap();
+        assert_eq!(json["execution_time_ms"], 2);
+        assert_eq!(json["parsing_time_ms"], 0);
+        assert_eq!(json["query_node_time_ms"], 5);
+        assert!(json.get("execution_time").is_none());
+    }
+
     #[test]
     fn absolute_path_err() {
         fn builder_with(filename: &str) -> RuleResultBuilder {
@@ -525,9 +561,9 @@ mod tests {
                 .errors(vec![])
                 .execution_error(None)
                 .output(None)
-                .execution_time_ms(0)
-                .parsing_time_ms(0)
-                .query_node_time_ms(0)
+                .execution_time(Duration::ZERO)
+                .parsing_time(Duration::ZERO)
+                .query_node_time(Duration::ZERO)
                 .clone()
         }
 

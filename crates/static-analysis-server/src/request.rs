@@ -128,7 +128,7 @@ pub fn process_analysis_request<T: Borrow<RuleInternal>>(
             errors: rr.errors.clone(),
             execution_error: rr.execution_error.clone(),
             output: rr.output.clone(),
-            execution_time_ms: rr.execution_time_ms,
+            execution_time_ms: rr.execution_time.as_millis(),
         })
         .collect::<Vec<_>>();
 

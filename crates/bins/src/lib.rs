@@ -171,17 +171,15 @@ pub fn static_analysis(
                                     stats.mark_error(&r.filename, &r.rule_name);
                                 }
                             }
-                            let exe_time = Duration::from_millis(r.execution_time_ms as u64);
-                            stats.execution(&r.rule_name, exe_time);
-                            let query_time = Duration::from_millis(r.query_node_time_ms as u64);
-                            stats.query(&r.rule_name, query_time);
+                            stats.execution(&r.rule_name, r.execution_time);
+                            stats.query(&r.rule_name, r.query_node_time);
                             // For stats: re-use the RuleResult's allocation if it's going to be dropped anyway.
                             let filename = if should_retain {
                                 r.filename.clone()
                             } else {
                                 std::mem::take(&mut r.filename)
                             };
-                            stats.parse(filename, Duration::from_millis(r.parsing_time_ms as u64));
+                            stats.parse(filename, r.parsing_time);
 
                             should_retain
                         });

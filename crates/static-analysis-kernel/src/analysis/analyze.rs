@@ -286,9 +286,9 @@ where
                 errors,
                 execution_error,
                 output: console_output,
-                execution_time_ms: timing.execution.as_millis(),
-                parsing_time_ms: cst_parsing_time.as_millis(),
-                query_node_time_ms: timing.ts_query.as_millis(),
+                execution_time: timing.execution,
+                parsing_time: cst_parsing_time,
+                query_node_time: timing.ts_query,
             }
         })
         .collect()
