@@ -68,6 +68,7 @@ struct CliArgs {
     subdirectories_to_analyze: Vec<String>,
     rules_file: Option<String>,
     rules_with_config: bool,
+    warn_missing_rulesets: bool,
     ignore_paths_from_options: Vec<String>,
     output_file: String,
     output_format: OutputFormat,
@@ -114,6 +115,11 @@ fn parse_cli_args(raw_args: &[String]) -> Result<CliArgs> {
         "",
         "rules-with-config",
         "with -r, run only the rules from the file even if a SAST configuration (local or remote) is present; the configuration is still honoured for paths, file size, gitignore and ruleset-configs",
+    );
+    opts.optflag(
+        "",
+        "warn-missing-rulesets",
+        "if a ruleset in the configuration does not exist, print a warning and continue instead of failing",
     );
     opts.optopt("d", "debug", "use debug mode", "yes/no");
     opts.optflag("", "debug-export-java-dfa", "export Java flow graphs by writing a `{filename}.dot` file next to each Java file scanned; this dirties the working directory");
@@ -300,6 +306,7 @@ fn parse_cli_args(raw_args: &[String]) -> Result<CliArgs> {
         eprintln!("--rules-with-config requires a rule file; pass -r /path/to/rules.json");
         exit(EXIT_CODE_INVALID_CONFIGURATION);
     }
+    let warn_missing_rulesets = matches.opt_present("warn-missing-rulesets");
 
     let Some(directory_to_analyze) = directory_to_analyze_option.map(PathBuf::from) else {
         eprintln!("no directory passed, specify a directory with option -i");
@@ -361,6 +368,7 @@ fn parse_cli_args(raw_args: &[String]) -> Result<CliArgs> {
         subdirectories_to_analyze,
         rules_file,
         rules_with_config,
+        warn_missing_rulesets,
         ignore_paths_from_options,
         output_file,
         output_format,
@@ -419,15 +427,19 @@ fn resolve_sast_config(
 
         if args.static_analysis_enabled && args.rules_file.is_none() {
             let explicit_rs = conf.explicit_rulesets().collect::<Vec<_>>();
-            let rules_from_api =
-                get_rules_from_rulesets(&explicit_rs, args.use_staging, args.use_debug)
-                    .inspect_err(|e| {
-                        if let DatadogApiError::RulesetNotFound(rs) = e {
-                            eprintln!("Error: ruleset {rs} not found");
-                            exit(EXIT_CODE_RULESET_NOT_FOUND);
-                        }
-                    })
-                    .context("error when reading rules from API")?;
+            let rules_from_api = get_rules_from_rulesets(
+                &explicit_rs,
+                args.use_staging,
+                args.use_debug,
+                args.warn_missing_rulesets,
+            )
+            .inspect_err(|e| {
+                if let DatadogApiError::RulesetNotFound(rs) = e {
+                    eprintln!("Error: ruleset {rs} not found");
+                    exit(EXIT_CODE_RULESET_NOT_FOUND);
+                }
+            })
+            .context("error when reading rules from API")?;
             rules.extend(rules_from_api);
             excluded_rulesets.extend(explicit_rs);
             excluded_rulesets.extend(conf.ignore_rulesets.iter().map(String::as_str));
@@ -1173,6 +1185,7 @@ mod tests {
             subdirectories_to_analyze: vec![],
             rules_file: Some(rules_file),
             rules_with_config: true,
+            warn_missing_rulesets: false,
             ignore_paths_from_options: vec![],
             output_file: "out.json".to_string(),
             output_format: OutputFormat::Json,
@@ -1215,6 +1228,18 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let args = parse_args(&dir, &["--cpus", "2", "--force-cpus", "7"]).unwrap();
         assert_eq!(args.num_cpus, 7);
+    }
+
+    /// Missing rulesets are fatal unless `--warn-missing-rulesets` is given.
+    #[test]
+    fn warn_missing_rulesets_flag() {
+        let dir = TempDir::new().unwrap();
+        assert!(!parse_args(&dir, &[]).unwrap().warn_missing_rulesets);
+        assert!(
+            parse_args(&dir, &["--warn-missing-rulesets"])
+                .unwrap()
+                .warn_missing_rulesets
+        );
     }
 
     fn parse_config(yaml: &str) -> sast_file_v1::ConfigFile {

@@ -179,6 +179,11 @@ fn main() -> Result<()> {
     opts.optflag("t", "include-testing-rules", "include testing rules");
     opts.optflag(
         "",
+        "warn-missing-rulesets",
+        "if a ruleset in the configuration does not exist, print a warning and continue instead of failing",
+    );
+    opts.optflag(
+        "",
         "secrets",
         "enable secrets detection (DEPRECATED, use enable-secrets)",
     );
@@ -221,6 +226,7 @@ fn main() -> Result<()> {
     let should_verify_checksum = !matches.opt_present("b");
     let use_staging = matches.opt_present("s");
     let use_confirmation = matches.opt_present("confirmation");
+    let warn_missing_rulesets = matches.opt_present("warn-missing-rulesets");
 
     let secrets_enabled_old_option = matches.opt_present("secrets");
     let static_analysis_enabled = matches
@@ -330,14 +336,19 @@ fn main() -> Result<()> {
 
         if static_analysis_enabled {
             let explicit_rs = conf.explicit_rulesets().collect::<Vec<_>>();
-            let rules_from_api = get_rules_from_rulesets(&explicit_rs, use_staging, use_debug)
-                .inspect_err(|e| {
-                    if let DatadogApiError::RulesetNotFound(rs) = e {
-                        eprintln!("Error: ruleset {rs} not found");
-                        exit(EXIT_CODE_RULESET_NOT_FOUND);
-                    }
-                })
-                .context("error when reading rules from API")?;
+            let rules_from_api = get_rules_from_rulesets(
+                &explicit_rs,
+                use_staging,
+                use_debug,
+                warn_missing_rulesets,
+            )
+            .inspect_err(|e| {
+                if let DatadogApiError::RulesetNotFound(rs) = e {
+                    eprintln!("Error: ruleset {rs} not found");
+                    exit(EXIT_CODE_RULESET_NOT_FOUND);
+                }
+            })
+            .context("error when reading rules from API")?;
             rules.extend(rules_from_api);
             excluded_rulesets.extend(explicit_rs);
             excluded_rulesets.extend(conf.ignore_rulesets.iter().map(String::as_str));
