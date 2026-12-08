@@ -81,15 +81,33 @@ pub fn get_secrets_rules(use_staging: bool) -> Result<Vec<SecretRule>> {
         })
 }
 
-// Get all the rules from different rulesets from Datadog
+// Get all the rules from different rulesets from Datadog.
+// If `warn_missing` is true, rulesets that do not exist are skipped with a warning.
 pub fn get_rules_from_rulesets(
     rulesets_name: &[&str],
     use_staging: bool,
     debug: bool,
+    warn_missing: bool,
+) -> Result<Vec<Rule>> {
+    collect_rules_from_rulesets(rulesets_name, warn_missing, |name| {
+        get_ruleset(name, use_staging, debug)
+    })
+}
+
+fn collect_rules_from_rulesets(
+    rulesets_name: &[&str],
+    warn_missing: bool,
+    fetch: impl Fn(&str) -> Result<RuleSet>,
 ) -> Result<Vec<Rule>> {
     let mut rules: Vec<Rule> = Vec::new();
     for &ruleset_name in rulesets_name {
-        rules.extend(get_ruleset(ruleset_name, use_staging, debug)?.into_rules());
+        match fetch(ruleset_name) {
+            Ok(ruleset) => rules.extend(ruleset.into_rules()),
+            Err(RulesetNotFound(rs)) if warn_missing => {
+                eprintln!("WARNING: ruleset {rs} not found, skipping");
+            }
+            Err(e) => return Err(e),
+        }
     }
     Ok(rules)
 }
@@ -394,5 +412,56 @@ mod tests {
     fn test_get_datadog_basename() {
         assert_eq!(get_datadog_basename(true), STAGING_DATADOG_BASENAME);
         assert_eq!(get_datadog_basename(false), DEFAULT_DATADOG_BASENAME);
+    }
+
+    fn rule(name: &str) -> Rule {
+        Rule {
+            name: name.to_string(),
+            short_description_base64: None,
+            description_base64: None,
+            category: kernel::model::rule::RuleCategory::Security,
+            severity: kernel::model::rule::RuleSeverity::Error,
+            language: common::model::language::Language::Python,
+            rule_type: kernel::model::rule::RuleType::TreeSitterQuery,
+            entity_checked: None,
+            code_base64: "".to_string(),
+            cwe: None,
+            checksum: "".to_string(),
+            pattern: None,
+            tree_sitter_query_base64: None,
+            arguments: vec![],
+            tests: vec![],
+            is_testing: false,
+            documentation_url: None,
+        }
+    }
+
+    /// Returns a ruleset with one rule for `a` and `b`, and `RulesetNotFound` for anything else.
+    fn fake_fetch(name: &str) -> Result<RuleSet> {
+        match name {
+            "a" | "b" => Ok(RuleSet::new(name, None, vec![rule("my-rule")])),
+            _ => Err(RulesetNotFound(name.to_string())),
+        }
+    }
+
+    #[test]
+    fn collect_rules_skips_missing_rulesets_when_warning() {
+        let rules = collect_rules_from_rulesets(&["a", "missing", "b"], true, fake_fetch).unwrap();
+        let names = rules.iter().map(|r| r.name.as_str()).collect::<Vec<_>>();
+        assert_eq!(names, vec!["a/my-rule", "b/my-rule"]);
+    }
+
+    #[test]
+    fn collect_rules_fails_on_missing_ruleset_by_default() {
+        let res = collect_rules_from_rulesets(&["a", "missing", "b"], false, fake_fetch);
+        assert!(matches!(res, Err(RulesetNotFound(rs)) if rs == "missing"));
+    }
+
+    #[test]
+    fn collect_rules_propagates_other_errors_when_warning() {
+        let res = collect_rules_from_rulesets(&["a"], true, |_| {
+            Err(ErrorResponse(500, "server error".to_string()))
+        });
+        assert!(matches!(res, Err(ErrorResponse(500, _))));
     }
 }
