@@ -112,6 +112,35 @@ fn languages(span: TraceSpan) -> Value {
     json!(languages)
 }
 
+/// Runs `f` with a [`JsRuntime`].
+///
+/// If `isolate` is `true`, a runtime is created with `new_runtime` for this call only and dropped
+/// afterwards, so JavaScript state changed while running `f` (e.g. a mutated object prototype)
+/// cannot be observed by a later call.
+///
+/// Otherwise, a runtime is lazily created with `new_runtime` and re-used by every call on the
+/// current thread. This avoids the cost of creating a runtime per request.
+fn with_js_runtime<R>(
+    isolate: bool,
+    new_runtime: impl FnOnce() -> JsRuntime,
+    f: impl FnOnce(&mut JsRuntime) -> R,
+) -> R {
+    thread_local! {
+        // (`Cell` is used to allow lazy instantiation of a thread local with zero runtime cost).
+        static JS_RUNTIME: Cell<Option<JsRuntime>> = const { Cell::new(None) };
+    }
+
+    if isolate {
+        return f(&mut new_runtime());
+    }
+
+    let mut opt = JS_RUNTIME.replace(None);
+    let runtime = opt.get_or_insert_with(new_runtime);
+    let result = f(runtime);
+    JS_RUNTIME.replace(opt);
+    result
+}
+
 #[rocket::post("/analyze", format = "application/json", data = "<request>")]
 async fn analyze(
     span: TraceSpan,
@@ -121,27 +150,23 @@ async fn analyze(
     let _entered = span.enter();
 
     let timeout = state.rule_timeout_ms;
+    let isolate_runtime = state.is_js_runtime_isolation_enabled;
 
     rocket::tokio::task::spawn_blocking(move || {
         let pool = RAYON_POOL.get().expect("pool should have been created");
         pool.scope_fifo(|_| {
-            thread_local! {
-                // (`Cell` is used to allow lazy instantiation of a thread local with zero runtime cost).
-                static JS_RUNTIME: Cell<Option<JsRuntime>> = const { Cell::new(None) };
-            }
-            let mut opt = JS_RUNTIME.replace(None);
-            let runtime_ref = opt.get_or_insert_with(|| {
+            let new_runtime = || {
                 let v8 = V8_PLATFORM.get().expect("v8 should have been initialized");
                 v8.try_new_runtime().expect("ddsa init should succeed")
-            });
+            };
             let request = request.into_inner();
             let (rule_responses, errors) =
-                match cached_analysis_request(runtime_ref, request, timeout, RULE_CACHE.get()) {
-                    Ok(resp) => (resp, vec![]),
-                    Err(err) => (vec![], vec![err.to_string()]),
-                };
-
-            JS_RUNTIME.replace(opt);
+                with_js_runtime(isolate_runtime, new_runtime, |runtime| {
+                    match cached_analysis_request(runtime, request, timeout, RULE_CACHE.get()) {
+                        Ok(resp) => (resp, vec![]),
+                        Err(err) => (vec![], vec![err.to_string()]),
+                    }
+                });
 
             json!(AnalysisResponse {
                 rule_responses,
@@ -469,5 +494,113 @@ secrets:
             !inside_string_match.is_filtered_by_ast,
             "match inside a string literal should not be filtered"
         );
+    }
+}
+
+#[cfg(test)]
+mod js_runtime_isolation_tests {
+    use super::with_js_runtime;
+    use crate::datadog_static_analyzer_server::rule_cache::cached_analysis_request;
+    use common::model::language::Language;
+    use kernel::analysis::ddsa_lib;
+    use kernel::model::rule::{compute_sha256, RuleCategory, RuleSeverity, RuleType};
+    use kernel::utils::encode_base64_string;
+    use server::model::analysis_request::{AnalysisRequest, ServerRule};
+    use server::model::analysis_response::RuleResponse;
+
+    /// A rule that changes state shared by everything running in the same runtime.
+    // language=javascript
+    const MUTATING_RULE: &str = "\
+function visit(captures) {
+    Object.prototype.__isolationTestMarker = true;
+}
+";
+
+    /// A rule that always reports one violation, whose message says whether it observed the
+    /// change made by `MUTATING_RULE`. (Always reporting means a rule that silently fails to run
+    /// can't be mistaken for one that observed no change.)
+    // language=javascript
+    const OBSERVING_RULE: &str = "\
+function visit(captures) {
+    const observed = ({}).__isolationTestMarker === true;
+    addError(Violation.new(`observed=${observed}`, captures.get('func')));
+}
+";
+
+    fn request_with_rule(rule_name: &str, rule_code: &str) -> AnalysisRequest<ServerRule> {
+        let code_base64 = encode_base64_string(rule_code.to_string());
+        let checksum = Some(compute_sha256(code_base64.as_bytes()));
+        AnalysisRequest {
+            filename: "file.py".to_string(),
+            language: Language::Python,
+            file_encoding: "utf-8".to_string(),
+            code_base64: encode_base64_string("def abc():\n    pass\n".to_string()),
+            rules: vec![ServerRule {
+                name: rule_name.to_string(),
+                short_description_base64: None,
+                description_base64: None,
+                category: Some(RuleCategory::BestPractices),
+                severity: Some(RuleSeverity::Warning),
+                language: Language::Python,
+                rule_type: RuleType::TreeSitterQuery,
+                entity_checked: None,
+                code_base64,
+                checksum,
+                pattern: None,
+                tree_sitter_query_base64: Some(encode_base64_string(
+                    "(function_definition) @func".to_string(),
+                )),
+                arguments: vec![],
+            }],
+            configuration_base64: None,
+            options: None,
+        }
+    }
+
+    /// Runs a single-rule request, asserting that the rule ran without any errors.
+    fn analyze_without_errors(
+        isolate: bool,
+        request: AnalysisRequest<ServerRule>,
+    ) -> Vec<RuleResponse> {
+        let v8 = ddsa_lib::test_utils::cfg_test_v8();
+        let responses = with_js_runtime(
+            isolate,
+            || v8.new_runtime(),
+            |runtime| {
+                cached_analysis_request(runtime, request, None, None).expect("analysis succeeds")
+            },
+        );
+        assert_eq!(responses.len(), 1);
+        assert!(responses[0].errors.is_empty(), "{:?}", responses[0].errors);
+        assert_eq!(responses[0].execution_error, None);
+        responses
+    }
+
+    /// Runs `MUTATING_RULE` and then `OBSERVING_RULE` as two separate requests on the current
+    /// thread, and returns the message of the violation reported by `OBSERVING_RULE`.
+    fn observed_after_mutation(isolate: bool) -> String {
+        analyze_without_errors(isolate, request_with_rule("ruleset/mutate", MUTATING_RULE));
+        let responses = analyze_without_errors(
+            isolate,
+            request_with_rule("ruleset/observe", OBSERVING_RULE),
+        );
+        assert_eq!(responses[0].violations.len(), 1);
+        responses[0].violations[0].0.message.clone()
+    }
+
+    /// With isolation enabled, a request cannot observe state changed by an earlier request.
+    #[test]
+    fn isolated_runtime_does_not_carry_state_between_requests() {
+        assert_eq!(observed_after_mutation(true), "observed=false");
+    }
+
+    /// Without isolation, requests on the same thread share a runtime. This acts as a control
+    /// showing that `MUTATING_RULE` does change shared state.
+    ///
+    /// If shared objects are frozen in the future, this test is expected to fail, and should then
+    /// be updated to expect `observed=false`.
+    #[test]
+    fn reused_runtime_carries_state_between_requests() {
+        assert_eq!(observed_after_mutation(false), "observed=true");
     }
 }
