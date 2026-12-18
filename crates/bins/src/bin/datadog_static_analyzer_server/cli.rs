@@ -48,6 +48,13 @@ fn get_opts() -> Options {
     opts.optflag("h", "help", "Print this help");
     opts.optflag("v", "version", "Shows the tool version");
     opts.optflag("c", "use-rules-cache", "Pre-compile and cache rules");
+    opts.optflag(
+        "",
+        "isolate-js-runtime",
+        "Run each /analyze request in a new JavaScript runtime so that state changed by one request's rules \
+        cannot affect later requests. Rules within the same request still share a runtime. \
+        Adds a few milliseconds of setup to each request.",
+    );
 
     opts.optopt(
         "l",
@@ -210,6 +217,20 @@ pub fn prepare_rocket(tx_keep_alive_error: Sender<i32>) -> Result<RocketPreparat
     if matches.opt_present("use-rules-cache") {
         RULE_CACHE.set(RuleCache::new()).expect("should init once");
         server_state.is_rule_cache_enabled = true;
+    }
+
+    server_state.is_js_runtime_isolation_enabled = matches.opt_present("isolate-js-runtime");
+    if server_state.is_js_runtime_isolation_enabled {
+        // (Logged as a warning so that it is printed with the default log filter, letting operators
+        // confirm the setting. The disabled case is logged at info to avoid adding output to
+        // existing deployments, such as IDEs.)
+        tracing::warn!(
+            "JavaScript runtime isolation is enabled: each /analyze request uses a new runtime"
+        );
+    } else {
+        tracing::info!(
+            "JavaScript runtime isolation is disabled: /analyze requests re-use a runtime per worker thread"
+        );
     }
 
     let mut rocket_configuration = rocket::config::Config {

@@ -5,8 +5,9 @@ use rocket::{
     Data, Request, Response, State,
 };
 use server::constants::{
-    SERVER_HEADER_KEEPALIVE_ENABLED, SERVER_HEADER_RULE_CACHE_ENABLED, SERVER_HEADER_RULE_TIMEOUT,
-    SERVER_HEADER_SERVER_REVISION, SERVER_HEADER_SERVER_VERSION, SERVER_HEADER_SHUTDOWN_ENABLED,
+    SERVER_HEADER_JS_RUNTIME_ISOLATION_ENABLED, SERVER_HEADER_KEEPALIVE_ENABLED,
+    SERVER_HEADER_RULE_CACHE_ENABLED, SERVER_HEADER_RULE_TIMEOUT, SERVER_HEADER_SERVER_REVISION,
+    SERVER_HEADER_SERVER_VERSION, SERVER_HEADER_SHUTDOWN_ENABLED,
 };
 use tracing::Span;
 use uuid::Uuid;
@@ -66,6 +67,10 @@ impl Fairing for CustomHeaders {
             response.set_header(Header::new(
                 SERVER_HEADER_RULE_CACHE_ENABLED,
                 state.is_rule_cache_enabled.to_string(),
+            ));
+            response.set_header(Header::new(
+                SERVER_HEADER_JS_RUNTIME_ISOLATION_ENABLED,
+                state.is_js_runtime_isolation_enabled.to_string(),
             ));
 
             if let Some(rule_timeout) = state.rule_timeout_ms {
@@ -236,6 +241,32 @@ pub mod tests {
             response.headers().get_one("X-Request-Id"),
             Some(passed_in_id)
         )
+    }
+
+    /// Returns the value of the JavaScript runtime isolation header for a server whose state has
+    /// isolation set to `is_enabled`.
+    fn js_runtime_isolation_header(is_enabled: bool) -> Option<String> {
+        let mut state = ServerState::new(None, false, None);
+        state.is_js_runtime_isolation_enabled = is_enabled;
+        let rocket = silent_rocket().manage(state).attach(CustomHeaders);
+        let client = Client::tracked(rocket).unwrap();
+        let response = client.get("/").dispatch();
+        response
+            .headers()
+            .get_one(SERVER_HEADER_JS_RUNTIME_ISOLATION_ENABLED)
+            .map(str::to_string)
+    }
+
+    /// The response headers report when JavaScript runtime isolation is enabled.
+    #[test]
+    fn reports_js_runtime_isolation_enabled() {
+        assert_eq!(js_runtime_isolation_header(true).as_deref(), Some("true"));
+    }
+
+    /// The response headers report when JavaScript runtime isolation is disabled.
+    #[test]
+    fn reports_js_runtime_isolation_disabled() {
+        assert_eq!(js_runtime_isolation_header(false).as_deref(), Some("false"));
     }
 
     /// Tests that TracingFairing generates a UUID v4 if X-Request-Id isn't specified
