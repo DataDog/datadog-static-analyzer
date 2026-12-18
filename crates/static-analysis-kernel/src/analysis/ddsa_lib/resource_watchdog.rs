@@ -398,7 +398,9 @@ impl HeapLimitGuard {
             self.boxed_callback_ptr.set(boxed_callback_ptr);
         }
 
-        let data = current_ptr_ref as *mut std::ffi::c_void;
+        // (Use the pointer that is now stored: if the callback was replaced above, `current_ptr_ref`
+        // points to the callback that was just freed.)
+        let data = self.boxed_callback_ptr.get() as *mut std::ffi::c_void;
         isolate.add_near_heap_limit_callback(Self::ffi_near_heap_limit_callback, data);
 
         old_callback
@@ -436,6 +438,17 @@ impl HeapLimitGuard {
     }
 }
 
+impl Drop for HeapLimitGuard {
+    fn drop(&mut self) {
+        // Safety: `self.boxed_callback_ptr` is only populated with a raw pointer converted from a Box
+        // with `Box::into_raw`, and the Box is only reconstructed here or (temporarily) in
+        // `ffi_near_heap_limit_callback`. A clone of this guard's `Rc` is stored in the v8 isolate's
+        // slots, so this only runs once the isolate is being torn down, after which v8 can no
+        // longer invoke the near-heap-limit callback.
+        drop(unsafe { Box::from_raw(self.boxed_callback_ptr.get()) });
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::{HeapLimitGuard, NearHeapLimitCallback, V8ResourceWatchdog};
@@ -443,6 +456,7 @@ pub(crate) mod tests {
     use crate::analysis::ddsa_lib::test_utils::cfg_test_v8;
     use deno_core::v8;
     use std::rc::Rc;
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     /// JavaScript code that will trigger an out-of-memory error in v8.
@@ -597,15 +611,18 @@ pub(crate) mod tests {
             Box::new(|current, initial| current * 2 + initial);
         assert_eq!(boxed_cb1(5, 1), 11);
 
-        let mut boxed_cb2: Box<NearHeapLimitCallback> =
+        let boxed_cb2: Box<NearHeapLimitCallback> =
             Box::new(|current, initial| current * 5 + initial);
         assert_eq!(boxed_cb2(5, 1), 26);
-        let raw_cb2_ptr = std::ptr::from_mut(&mut boxed_cb2);
 
         // Note: given that `NearHeapLimitCallback` is a trait object, it's more straightforward to compare
         // and assert equality by dereferencing and calling the closures rather than inspecting memory addresses.
         // Thus, the test requires that the two callbacks must return different values given the same input:
         assert_ne!(boxed_cb1(5, 1), boxed_cb2(5, 1), "test invariant");
+
+        // The guard takes ownership of the pointer (and frees it when dropped), so it must come
+        // from `Box::into_raw`, like the pointers the guard creates itself.
+        let raw_cb2_ptr = Box::into_raw(Box::new(boxed_cb2));
 
         let guard = HeapLimitGuard::new(runtime.v8_isolate(), boxed_cb1);
 
@@ -620,6 +637,57 @@ pub(crate) mod tests {
         // The stored pointer should be able to be dereferenced to the new callback.
         let stored_ptr = guard.boxed_callback_ptr.get();
         assert_eq!(unsafe { (*stored_ptr)(5, 1) }, 26);
+    }
+
+    /// The callback owned by a [`HeapLimitGuard`] (and everything it captures) is freed when the
+    /// v8 isolate is dropped, so creating and dropping runtimes doesn't leak memory.
+    #[test]
+    fn heap_limit_guard_frees_callback_when_isolate_dropped() {
+        let mut runtime = cfg_test_v8().deno_core_rt();
+        let captured = Arc::new(());
+        let weak = Arc::downgrade(&captured);
+        let boxed_cb: Box<NearHeapLimitCallback> = Box::new(move |_, _| {
+            let _ = &captured;
+            0
+        });
+
+        let guard = HeapLimitGuard::new(runtime.v8_isolate(), boxed_cb);
+        drop(guard);
+        assert!(
+            weak.upgrade().is_some(),
+            "callback should live as long as the isolate"
+        );
+
+        drop(runtime);
+        assert!(
+            weak.upgrade().is_none(),
+            "callback should be freed with the isolate"
+        );
+    }
+
+    /// Replacing a [`HeapLimitGuard`]'s callback registers the new callback with v8, and the new
+    /// callback is the one invoked when the isolate nears its heap limit.
+    #[test]
+    fn heap_limit_guard_replaced_callback_is_invoked() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let mut runtime = cfg_test_v8().deno_core_rt_with_heap_limit(DEFAULT_HEAP_LIMIT);
+        let guard = HeapLimitGuard::new(runtime.v8_isolate(), Box::new(|_, _| 0));
+
+        let invoked = Arc::new(AtomicBool::new(false));
+        let invoked_cb = Arc::clone(&invoked);
+        let isolate_handle = runtime.v8_isolate().thread_safe_handle();
+        let new_cb: Box<NearHeapLimitCallback> = Box::new(move |current, _| {
+            invoked_cb.store(true, Ordering::SeqCst);
+            isolate_handle.terminate_execution();
+            current + current / 2
+        });
+        let old_cb =
+            guard.set_callback_inner(runtime.v8_isolate(), Box::into_raw(Box::new(new_cb)), 0);
+        assert!(old_cb.is_some());
+
+        let _ = runtime.execute_script("", OOM_CODE);
+        assert!(invoked.load(Ordering::SeqCst));
     }
 
     /// A [`HeapLimitGuard`] can lower the heap limit of an isolate.
